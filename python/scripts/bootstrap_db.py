@@ -1,21 +1,34 @@
 from pathlib import Path
+
 from auction.db import get_conn
 
 SQL_DIR = Path(__file__).resolve().parents[2] / "sql"
 
+FILES = [
+    "001_extensions.sql",
+    "002_schema.sql",
+    "003_indexes.sql",
+]
+
+
 def run_file(conn, filename: str):
-  sql = (SQL_DIR / filename).read_text()
-  with conn.cursor() as cur:
-    cur.execute(sql)
+    path = SQL_DIR / filename
+    sql = path.read_text()
+
+    with conn.cursor() as cur:
+        cur.execute(sql)
+
+    print(f"Ran {filename}")
 
 
 def main():
-  with get_conn() as conn:
-      run_file(conn, "001_extensions.sql")
-      run_file(conn, "002_schema.sql")
-      run_file(conn, "003_indexes.sql")
-      conn.commit()
-  print("Database bootstrapped")
+    with get_conn() as conn:
+        for filename in FILES:
+            run_file(conn, filename)
+        conn.commit()
+
+    print("Database bootstrapped")
+
 
 if __name__ == "__main__":
     main()
