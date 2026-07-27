@@ -1,4 +1,18 @@
+# Core: database, config, arrays
 psycopg[binary]
 pgvector
 python-dotenv
 numpy
+
+# Semantic retrieval (BGE embeddings).
+# IMPORTANT: on Linux install the CPU build of torch FIRST, otherwise pip pulls
+# multi-GB CUDA wheels in as a sentence-transformers dependency:
+#     pip install torch --index-url https://download.pytorch.org/whl/cpu
+sentence-transformers
+
+# Figures
+matplotlib
+
+# Optional: in-process C++ bindings (also needs the python3-dev headers).
+# Without it the solver still runs in C++ via the wdp_cli binary.
+pybind11

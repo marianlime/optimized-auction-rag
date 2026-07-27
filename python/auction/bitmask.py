@@ -1,19 +1,40 @@
-def build_mask(bit_indexes, width=256):
-  bits = ["0"] * width
-  
+def build_mask(bit_indexes, width=256) -> int:
+  mask = 0
+
   for idx in bit_indexes:
     if idx < 0 or idx >= width:
       raise ValueError(f"bit index {idx} out of range")
-    bits[idx] = "1"
-  
-  return "".join(bits)
+    mask |= 1 << idx
 
-def mask_conflict(mask_a: str, mask_b: str) -> bool:
-  return any(a == "1" and b == "1" for a, b in zip(mask_a, mask_b))
+  return mask
 
 
-def mask_union(mask_a: str, mask_b: str) -> str:
-  return "".join(
-    "1" if a == "1" or b == "1" else "0"
-    for a, b in zip(mask_a, mask_b)
-  )
+def mask_conflict(mask_a: int, mask_b: int) -> bool:
+  return (mask_a & mask_b) != 0
+
+
+def mask_union(mask_a: int, mask_b: int) -> int:
+  return mask_a | mask_b
+
+
+def mask_to_bitstring(mask: int, width=256) -> str:
+  """
+  Render for Postgres bit(256). Convention: string position i == bit_index i,
+  matching the original string-based masks already stored in the DB.
+  """
+  return "".join("1" if (mask >> i) & 1 else "0" for i in range(width))
+
+
+def mask_from_bitstring(bits: str) -> int:
+  mask = 0
+
+  for i, ch in enumerate(bits):
+    if ch == "1":
+      mask |= 1 << i
+
+  return mask
+
+
+def mask_to_hex(mask: int, width=256) -> str:
+  """Fixed-width hex form used to pass masks to the C++ core."""
+  return f"{mask:0{width // 4}x}"

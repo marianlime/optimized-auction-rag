@@ -1,4 +1,20 @@
-from auction.bitmask import build_mask
+"""
+Getting bids into the book.
+
+Two ways in, and the difference matters:
+
+  insert_bid -> low level. Writes a bid with no checks at all
+  submit_bid -> the gate. Validates first, and records the outcome either way
+
+Everything an agent produces should go through submit_bid. Rejected bids are
+still written to the database, marked rejected and tagged with their reason
+codes, because how often an agent fails and why is part of the result rather
+than an error to discard.
+"""
+
+from auction.bitmask import build_mask, mask_to_bitstring
+from auction.retrieval import list_items
+from auction.validation import validate_bid
 
 def get_bit_indexes(conn, auction_id: int, item_ids: list[int]) -> list[int]:
   with conn.cursor() as cur:
@@ -20,24 +36,145 @@ def get_bit_indexes(conn, auction_id: int, item_ids: list[int]) -> list[int]:
 
   return [row[1] for row in rows]
 
-def build_bid_mask_from_item_ids(conn, auction_id: int, item_ids: list[int]) -> str:
+def build_bid_mask_from_item_ids(conn, auction_id: int, item_ids: list[int]) -> int:
   bit_indexes = get_bit_indexes(conn, auction_id, item_ids)
   return build_mask(bit_indexes)
 
-def insert_bid(conn, auction_id: int, bidder_id: int, price_cents: int, item_ids: list[int]) -> int:
-  item_mask = build_bid_mask_from_item_ids(conn, auction_id, item_ids)
+def committed_exposure_cents(conn, auction_id: int, bidder_id: int) -> int:
+  """
+  What this bidder has already committed on accepted bids.
+
+  The budget check needs this. A bidder that has spent most of its budget
+  should not be able to bid the full amount again, and an agent that has lost
+  track of what it already committed is exactly the failure worth catching.
+  """
+  with conn.cursor() as cur:
+    cur.execute(
+      """
+      SELECT COALESCE(SUM(price_cents), 0)
+      FROM auction_bids
+      WHERE auction_id = %s
+        AND bidder_id = %s
+        AND active = true
+        AND status = 'accepted'
+      """,
+      (auction_id, bidder_id),
+    )
+    return cur.fetchone()[0]
+
+def insert_raw_bid(conn, auction_id: int, bidder_id: int, price_cents: int,
+                   item_mask: int, status: str, reject_reasons=None) -> int:
   with conn.cursor() as cur:
     cur.execute(
       """
       INSERT INTO auction_bids(
         auction_id,
-        bidder_id, 
-        price_cents, 
-        item_mask
+        bidder_id,
+        price_cents,
+        item_mask,
+        status,
+        reject_reasons
       )
-      VALUES (%s, %s, %s, %s::bit(256))
+      VALUES (%s, %s, %s, %s::bit(256), %s, %s)
       RETURNING bid_id
       """,
-      (auction_id, bidder_id, price_cents, item_mask),
+      (auction_id, bidder_id, price_cents, mask_to_bitstring(item_mask),
+       status, reject_reasons),
     )
     return cur.fetchone()[0]
+
+def insert_bid(conn, auction_id: int, bidder_id: int, price_cents: int, item_ids: list[int]) -> int:
+  """Low-level insert without validation. Prefer submit_bid."""
+  item_mask = build_bid_mask_from_item_ids(conn, auction_id, item_ids)
+  return insert_raw_bid(conn, auction_id, bidder_id, price_cents, item_mask, "accepted")
+
+def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
+               price_cents: int, shown_item_ids=None, max_bundle_size=None,
+               enforce_reserve=True) -> dict:
+  """
+  The validation gate. Every proxy action enters the book through here.
+
+  Valid bids are stored as accepted. Invalid ones are stored too, marked
+  rejected and tagged with their reason codes, because rejection rates are
+  measurements. Only accepted bids reach the solver, so a bad bid can never
+  affect an allocation.
+
+  shown_item_ids:
+    list -> the retrieval window this bidder saw. Anything outside it is a
+            hallucination. Always pass this for an LLM proxy
+    None -> skip the provenance check, for the full-catalogue reference case
+  """
+  catalogue = list_items(conn, auction_id)
+  committed = committed_exposure_cents(conn, auction_id, bidder["bidder_id"])
+
+  result = validate_bid(
+    item_ids=item_ids,
+    price_cents=price_cents,
+    bidder=bidder,
+    catalogue_items=catalogue,
+    shown_item_ids=shown_item_ids,
+    committed_cents=committed,
+    max_bundle_size=max_bundle_size,
+    enforce_reserve=enforce_reserve,
+  )
+
+  # Rejected bids may reference unknown items; mask what actually exists.
+  known_ids = {item["item_id"] for item in catalogue}
+  maskable_ids = [i for i in set(item_ids) if i in known_ids]
+  item_mask = build_bid_mask_from_item_ids(conn, auction_id, maskable_ids) if maskable_ids else 0
+
+  status = "accepted" if result["valid"] else "rejected"
+  reasons = [v["code"] for v in result["violations"]] or None
+
+  bid_id = insert_raw_bid(
+    conn, auction_id, bidder["bidder_id"], price_cents, item_mask, status, reasons
+  )
+
+  return {
+    "bid_id": bid_id,
+    "status": status,
+    "violations": result["violations"],
+  }
+
+def rejection_stats(conn, auction_id: int) -> dict:
+  """
+  Rejection counts broken down by reason code.
+
+  The breakdown is the useful part, not the total. A run where agents mostly
+  hit the budget ceiling and a run where they mostly invent items are failing
+  in completely different ways, and only the reason codes tell them apart.
+  """
+  with conn.cursor() as cur:
+    cur.execute(
+      """
+      SELECT reason, COUNT(*)
+      FROM auction_bids, unnest(reject_reasons) AS reason
+      WHERE auction_id = %s
+        AND status = 'rejected'
+      GROUP BY reason
+      ORDER BY COUNT(*) DESC
+      """,
+      (auction_id,),
+    )
+    by_reason = dict(cur.fetchall())
+
+    cur.execute(
+      """
+      SELECT status, COUNT(*)
+      FROM auction_bids
+      WHERE auction_id = %s
+      GROUP BY status
+      """,
+      (auction_id,),
+    )
+    by_status = dict(cur.fetchall())
+
+  total = sum(by_status.values())
+
+  return {
+    "total_bids": total,
+    "accepted": by_status.get("accepted", 0),
+    "rejected": by_status.get("rejected", 0),
+    "rejection_rate": by_status.get("rejected", 0) / total if total else 0.0,
+    "by_reason": by_reason,
+  }

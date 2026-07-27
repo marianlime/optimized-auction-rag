@@ -1,6 +1,6 @@
 from itertools import combinations
 from auction.valuation import value_bundle
-from auction.matching import score_item_for_bidder
+from auction.matching import relevance_lexical
 
 def retrieve_items_by_profile(items, bidder, limit=8):
   """
@@ -12,14 +12,14 @@ def retrieve_items_by_profile(items, bidder, limit=8):
   scored = []
   
   for item in items:
-    score = score_item_for_bidder(item, bidder)
+    score = relevance_lexical(item, bidder)
     scored.append((score, item))
-    
-    scored.sort(
-        key=lambda pair: (pair[0], pair[1]["reserve_cents"] or 0),
-        reverse=True,
-    )
-  
+
+  scored.sort(
+      key=lambda pair: (pair[0], pair[1]["reserve_cents"] or 0),
+      reverse=True,
+  )
+
   return [item for score, item in scored if score > 0][:limit]
 
 

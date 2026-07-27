@@ -8,6 +8,9 @@ FILES = [
     "001_extensions.sql",
     "002_schema.sql",
     "003_indexes.sql",
+    "005_bid_status.sql",
+    "006_item_vec.sql",
+    "007_item_category.sql",
 ]
 
 

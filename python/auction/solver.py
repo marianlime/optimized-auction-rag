@@ -5,12 +5,15 @@ def solve_winner_determination(bids, enforce_one_bundle_per_bidder=True):
     """
     Exact brute-force winner determination for small/medium candidate sets.
 
+    Kept as the readable reference implementation; the C++ core
+    (cpp/, exposed via auction.wdp) is the fast path.
+
     bids format:
     {
         "bid_id": int,
         "bidder_id": int,
         "price_cents": int,
-        "item_mask": str
+        "item_mask": int   # 256-bit int, bit i == item bit_index i
     }
     """
 
@@ -59,7 +62,7 @@ def solve_winner_determination(bids, enforce_one_bundle_per_bidder=True):
 
     dfs(
         index=0,
-        used_mask="0" * 256,
+        used_mask=0,
         used_bidders=set(),
         current_value=0,
         chosen=[],

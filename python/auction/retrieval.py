@@ -1,8 +1,12 @@
+from auction.bitmask import mask_from_bitstring
+
+
 def list_items(conn, auction_id: int):
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT item_id, bit_index, sku, name, description, reserve_cents
+            SELECT item_id, bit_index, sku, name, description, reserve_cents,
+                   category, spec
             FROM auction_items
             WHERE auction_id = %s
               AND active = true
@@ -20,6 +24,8 @@ def list_items(conn, auction_id: int):
             "name": row[3],
             "description": row[4],
             "reserve_cents": row[5],
+            "category": row[6],
+            "spec": row[7],
         }
         for row in rows
     ]
@@ -70,6 +76,7 @@ def load_bids(conn, auction_id: int):
             FROM auction_bids
             WHERE auction_id = %s
               AND active = true
+              AND status = 'accepted'
             ORDER BY price_cents DESC
             """,
             (auction_id,),
@@ -81,7 +88,7 @@ def load_bids(conn, auction_id: int):
             "bid_id": row[0],
             "bidder_id": row[1],
             "price_cents": row[2],
-            "item_mask": str(row[3]),
+            "item_mask": mask_from_bitstring(str(row[3])),
         }
         for row in rows
     ]
