@@ -1,4 +1,4 @@
-# Combinatorial-auction RAG focus testbed
+# Combinatorial-auction focused RAG aimed at helping smaller parameter LLM models
 
 A measurement instrument for studying whether a retrieval-augmented (RAG) LLM
 bidding agent can retain focus over 20+ catalogue items. Combinatorial auctions
