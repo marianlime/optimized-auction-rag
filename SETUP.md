@@ -171,42 +171,160 @@ python python/scripts/run_mechanism_demo.py --auction-id 1 --top-k 5,8,12
 python python/scripts/run_mechanism_demo.py --auction-id 1 --top-k 5,8,12 --proxy llm --mode semantic
 ```
 
-### The two headline experiments
+### Main retrieval-budget experiment
 
-**Focus-decay / retention sweep** (produces `results/sweep_10seed.csv`, ~30–40 min):
+The principal experiment uses Auction 1, containing 28 catalogue items and
+five hand-written bidder profiles. The full relevance-ranked catalogue is used
+as the baseline, followed by independent RAG evaluations at
+\(k \in \{3,5,8,12\}\).
 
 ```bash
-rm -f results/sweep_10seed.csv
-for M in qwen3:0.6b qwen3:1.7b qwen3:latest; do
-  OLLAMA_MODEL=$M python python/scripts/run_llm_sweep.py \
-    --auction-id 1 --sizes 6,12,20,28 --top-k 8 --seeds 10 \
-    --csv results/sweep_10seed.csv
+mkdir -p results
+
+SUMMARY=results/auction1_28_topk_summary.csv
+ACTIONS=results/auction1_28_topk_actions.csv
+
+rm -f "$SUMMARY" "$ACTIONS"
+
+for M in qwen3:0.6b qwen3:1.7b; do
+  echo "Running full-ranked baseline for $M"
+
+  OLLAMA_MODEL="$M" \
+  python python/scripts/run_llm_sweep.py \
+    --auction-id 1 \
+    --sizes 28 \
+    --top-k 28 \
+    --seeds 3 \
+    --temperature 0 \
+    --conditions full_ranked \
+    --csv "$SUMMARY" \
+    --dump-actions "$ACTIONS"
+
+  for K in 3 5 8 12; do
+    echo "Running $M with top-k=$K"
+
+    OLLAMA_MODEL="$M" \
+    python python/scripts/run_llm_sweep.py \
+      --auction-id 1 \
+      --sizes 28 \
+      --top-k "$K" \
+      --seeds 3 \
+      --temperature 0 \
+      --conditions rag \
+      --csv "$SUMMARY" \
+      --dump-actions "$ACTIONS"
+  done
 done
 ```
 
-**XOR (multi-bundle) bidding matrix** (produces `results/xor_results.csv`, ~40 min):
+Validate the outputs:
+
+```bash
+python results/check_sweep.py \
+  --summary results/auction1_28_topk_summary.csv \
+  --actions results/auction1_28_topk_actions.csv
+```
+
+### Model-capacity comparison
+
+The second experiment compares the three explicit Qwen3 model sizes at a
+empirically selected retrieval budget of k=5
+
+```bash
+SUMMARY=results/auction1_28_models_summary.csv
+ACTIONS=results/auction1_28_models_actions.csv
+
+rm -f "$SUMMARY" "$ACTIONS"
+
+for M in qwen3:0.6b qwen3:1.7b qwen3:8b; do
+  echo "Running model-capacity comparison for $M"
+
+  OLLAMA_MODEL="$M" \
+  python python/scripts/run_llm_sweep.py \
+    --auction-id 1 \
+    --sizes 28 \
+    --top-k 5 \
+    --seeds 3 \
+    --temperature 0 \
+    --conditions full_original,full_ranked,rag \
+    --csv "$SUMMARY" \
+    --dump-actions "$ACTIONS"
+done
+```
+
+Validate the outputs:
+
+```bash
+python results/check_sweep.py \
+  --summary results/auction1_28_models_summary.csv \
+  --actions results/auction1_28_models_actions.csv
+```
+
+### XOR multi-bundle experiment
 
 ```bash
 rm -f results/xor_results.csv
-for M in qwen3:0.6b qwen3:1.7b qwen3:latest; do
+
+for M in qwen3:0.6b qwen3:1.7b qwen3:8b; do
   for A in 1 2; do
-    echo "### model=$M auction=$A"
-    OLLAMA_MODEL=$M python python/scripts/run_xor_experiment.py \
-      --auction-id $A --n-bundles 5 --seeds 3 \
+    echo "Running model=$M auction=$A"
+
+    OLLAMA_MODEL="$M" \
+    python python/scripts/run_xor_experiment.py \
+      --auction-id "$A" \
+      --n-bundles 5 \
+      --seeds 3 \
       --csv results/xor_results.csv
   done
 done
 ```
 
+
 ---
 
 ## 10. Regenerate the figures
 
+Create the output directory:
+
 ```bash
-python results/plot_model_scaling.py    # -> results/model_scaling.png/.svg
-python results/plot_frontier.py         # -> results/frontier.png/.svg
+mkdir -p results/final
 ```
 
+### Retrieval-budget figures
+
+The main dissertation figures are generated from the corrected 28-item
+retrieval-budget experiments for Qwen3 0.6B and Qwen3 1.7B:
+
+```bash
+python results/plot_retrieval_budget.py \
+  results/auction1_28_topk_06b_summary.csv \
+  results/auction1_28_topk_summary.csv \
+  --out-dir results/final
+```
+
+This creates:
+
+```text
+results/final/retrieval_budget_efficiency.pdf
+results/final/retrieval_budget_efficiency.png
+results/final/retrieval_budget_context.pdf
+results/final/retrieval_budget_context.png
+```
+
+The PDF versions should be used in the dissertation because they preserve
+vector-quality text and lines.
+
+### Welfare-token frontier
+
+Regenerate the exploratory XOR welfare-token frontier using:
+
+```bash
+python results/plot_frontier.py
+```
+
+The older model-scaling figure based on the superseded pick-level metric is
+archived under `results/archive_removed/` and should not be used in the
+dissertation.
 ---
 
 ## Troubleshooting

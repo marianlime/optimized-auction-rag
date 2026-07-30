@@ -15,22 +15,65 @@ against it.
 
 ## Headline results
 
-1. **Retrieval + multi-bundle (XOR) bidding makes small models economically
-   competitive.** On the 200-item catalogue, `qwen3:1.7b` with RAG and 5-bundle
-   bidding reaches 66.6% of the perfect-elicitation optimum using 3,946 tokens,
-   matching `qwen3:8b` under the same conditions (66.5%) and beating `qwen3:8b`
-   with full-context single-bundle bidding (50.6%) at roughly a tenth of the
-   elicitation cost. See `results/frontier.png`.
+The main evaluation uses a controlled combinatorial auction containing 28
+items and five hand-written bidder profiles. Retrieval-augmented prompting is
+compared with full-catalogue prompting across multiple retrieval budgets.
 
-2. **Retrieval lets the smallest model participate at all.** For `qwen3:0.6b` at
-   20-28 items, retrieval raises on-profile selection from ~68% to ~84%
-   (non-overlapping standard errors) and cuts abstention from 38% to 16% at
-   N=28. The benefit disappears at 1.7B and 8B, which never abstain and select
-   as well from the full catalogue. See `results/model_scaling.png`.
+1. **A small retrieval budget substantially improves the 0.6B model.**
 
-3. **The single-bundle bidding format, not agent reasoning, causes most of the
-   welfare loss** at moderate catalogue sizes, and this is invariant to the
-   stipulated synergy magnitudes (46% +/- 2 across synergy scales 0 to 2.0).
+   The strongest result for `qwen3:0.6b` occurs at \(k=5\). The model is shown
+   only five of the 28 catalogue items, corresponding to 17.9% of the complete
+   catalogue. Despite this restriction, the retrieved set preserves 93.7% of
+   the maximum bidder-value ceiling.
+
+   At \(k=5\), allocation efficiency increases from 10.6% under full
+   relevance-ranked prompting to 47.6% under retrieval-augmented prompting.
+   The accepted-action rate increases from 20.0% to 93.3%, while prompt-token
+   usage is reduced by 62.1%.
+
+2. **Retrieval performance is non-monotonic in the context budget.**
+
+   Increasing the number of retrieved items does not consistently improve
+   downstream bidding. For the 0.6B model, performance is strongest at
+   \(k=5\), but collapses at \(k=8\) and \(k=12\), despite the corresponding
+   retrieved contexts preserving approximately 98% and 100% of the available
+   bidder-value ceiling.
+
+   This indicates that retrieval quality alone is insufficient. Very small
+   language models may perform best when the retrieved context is both
+   economically informative and tightly constrained.
+
+3. **The 1.7B model also achieves its strongest trade-off near \(k=5\).**
+
+   For `qwen3:1.7b`, a top-five retrieval budget retains 91.6% of the
+   allocation efficiency achieved under full relevance-ranked prompting while
+   reducing prompt-token usage by 62.1%. The generated bids retain 105.0% of
+   the bidder value selected under the full-ranked condition.
+
+   Increasing the budget from \(k=5\) to \(k=8\) improves the theoretical
+   retrieval ceiling from 93.7% to 98.0%, but reduces allocation-efficiency
+   retention from 91.6% to 67.9%. This provides further evidence that exposing
+   a small language model to more relevant information does not necessarily
+   improve its ability to construct effective combinatorial bids.
+
+4. **Retrieval effectiveness depends on model capacity.**
+
+   The results suggest a model-capacity threshold. The 0.6B model requires a
+   narrowly constrained context to produce reliable bids, while the 1.7B model
+   remains functional over a broader range of retrieval budgets. The Qwen3 8B
+   model retains 94.2% of full-ranked allocation efficiency at
+   \(k=8\), while using 54.5% fewer prompt tokens.
+
+   These findings support retrieval augmentation as a focus mechanism for
+   small language-model bidding proxies, while showing that retrieval cannot
+   independently compensate for weak instruction following, abstention, or
+   invalid structured-action generation.
+
+The reported experiments use three repeated decoding runs per configuration.
+Because the selected generation settings produce largely deterministic
+outputs, these repetitions should be interpreted as consistency checks rather
+than independent samples from a broad stochastic population.
+   rather than an isolated RAG effect.
 
 ## Reproducing the results
 
@@ -75,35 +118,71 @@ python python/scripts/run_expressiveness.py --auction-id 1
 python python/scripts/run_robustness.py --mode synergy --auction-id 1
 ```
 
-**4. LLM experiments (about 60 minutes, needs `ollama serve`).** These
-reproduce the two figures. Each model runs in its own process and appends to
-CSV, so a failure costs one model rather than the batch.
+**4. Retrieval-budget experiment (requires `ollama serve`).**
+
+The main experiment evaluates the 28-item auction with five hand-written
+bidder profiles. Each model is tested using the complete relevance-ranked
+catalogue and retrieval budgets of \(k \in \{3,5,8,12\}\).
 
 ```bash
-# Welfare-per-token frontier -> results/xor_results.csv
-rm -f results/xor_results.csv
-for M in qwen3:0.6b qwen3:1.7b qwen3:latest; do
-  for A in 1 2; do
-    OLLAMA_MODEL=$M python python/scripts/run_xor_experiment.py \
-      --auction-id $A --n-bundles 5 --seeds 3 --csv results/xor_results.csv
+mkdir -p results
+
+SUMMARY=results/auction1_28_topk_summary.csv
+ACTIONS=results/auction1_28_topk_actions.csv
+
+rm -f "$SUMMARY" "$ACTIONS"
+
+for M in qwen3:0.6b qwen3:1.7b; do
+  echo "Running full-ranked baseline for $M"
+
+  OLLAMA_MODEL="$M" \
+  python python/scripts/run_llm_sweep.py \
+    --auction-id 1 \
+    --sizes 28 \
+    --top-k 28 \
+    --seeds 3 \
+    --temperature 0 \
+    --conditions full_ranked \
+    --csv "$SUMMARY" \
+    --dump-actions "$ACTIONS"
+
+  for K in 3 5 8 12; do
+    echo "Running $M with top-k=$K"
+
+    OLLAMA_MODEL="$M" \
+    python python/scripts/run_llm_sweep.py \
+      --auction-id 1 \
+      --sizes 28 \
+      --top-k "$K" \
+      --seeds 3 \
+      --temperature 0 \
+      --conditions rag \
+      --csv "$SUMMARY" \
+      --dump-actions "$ACTIONS"
   done
 done
-
-# Retention sweep -> results/sweep_10seed.csv (+ every individual pick)
-rm -f results/sweep_10seed.csv results/sweep_picks.csv
-for M in qwen3:0.6b qwen3:1.7b qwen3:latest; do
-  OLLAMA_MODEL=$M python python/scripts/run_llm_sweep.py \
-    --auction-id 1 --sizes 6,12,20,28 --top-k 8 --seeds 10 \
-    --csv results/sweep_10seed.csv --dump-picks results/sweep_picks.csv
-done
 ```
 
-**5. Regenerate the figures from the CSVs.**
+Validate the generated files:
 
 ```bash
-python results/plot_frontier.py         # -> results/frontier.png/.svg
-python results/plot_model_scaling.py    # -> results/model_scaling.png/.svg
+python results/check_sweep.py \
+  --summary results/auction1_28_topk_summary.csv \
+  --actions results/auction1_28_topk_actions.csv
 ```
+
+Generate the retrieval-budget figures:
+
+```bash
+python results/plot_retrieval_budget.py \
+  results/auction1_28_topk_06b_summary.csv \
+  results/auction1_28_topk_summary.csv \
+  --out-dir results/final
+```
+
+The checker reports allocation-efficiency retention, selected-value retention,
+prompt reduction, retrieval ceiling and accepted-action rate separately for
+each retrieval budget.
 
 ### Notes on reproducibility
 
@@ -114,13 +193,30 @@ python results/plot_model_scaling.py    # -> results/model_scaling.png/.svg
 - **The oracle, solver and validation gate are fully deterministic.** Step 2
   reproduces bit-for-bit, and `smoke_test.py` asserts the oracle optimum is
   exactly £5552.13 (auction 1) and £5800.00 (auction 2).
-- **`results/sweep_picks.csv` records every individual pick** (model, catalogue
-  size, condition, seed, bidder, item, true relevance, in-window flag), so
-  retention metrics can be recomputed under a different definition without
-  re-running any model.
-- Superseded result sets from earlier design iterations are kept under
-  `results/pre_enrichment/`, `results/obfuscated_profiles/` and
-  `results/superseded_metric/`.
+- **`results/auction1_28_all_actions.csv` records every bidder-level model
+  response** for the retrieval-budget experiment, including the model,
+  retrieval budget, seed, bidder, action status, selected item IDs, displayed
+  candidate items, validation result, rejection codes, selected value,
+  available value ceiling and token usage. These records allow the aggregate
+  metrics to be inspected and recomputed without rerunning the language model.
+
+- **Superseded result sets and figures from earlier experimental designs are
+  retained under `results/archive_removed/` for record-keeping only.** These
+  files should not be used when reproducing or reporting the current
+  retrieval-budget results.
+  
+### Model configuration
+
+The experiments use explicit Ollama model tags rather than the mutable
+`latest` alias:
+
+- `qwen3:0.6b`
+- `qwen3:1.7b`
+- `qwen3:8b`
+
+All reported experiments use temperature zero. The exact model IDs,
+quantisation settings and context lengths can be inspected using
+`ollama list` and `ollama show <model-tag>`.
 
 ## Setup
 
