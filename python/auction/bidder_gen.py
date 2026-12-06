@@ -15,6 +15,8 @@ Generation is seeded, so a given seed always produces the same market.
 
 import random
 
+from auction import config
+
 # archetype -> (display name, interest set, profile template)
 ARCHETYPES = {
     "refurbisher": (
@@ -49,7 +51,7 @@ ARCHETYPES = {
     ),
 }
 
-BUDGET_RANGE = (70_000, 165_000)
+BUDGET_RANGE = config.BIDDER_BUDGET_RANGE
 
 
 def generate_bidders(n, seed=0, budget_range=BUDGET_RANGE):

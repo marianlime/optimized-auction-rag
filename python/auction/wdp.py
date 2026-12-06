@@ -24,6 +24,7 @@ import os
 import subprocess
 from pathlib import Path
 
+from auction import config
 from auction.bitmask import mask_to_hex
 from auction.solver import solve_winner_determination as _solve_py
 
@@ -39,7 +40,7 @@ def _cli_path():
     if override:
         candidates.append(Path(override))
     candidates.append(Path.cwd() / "build" / "wdp_cli")
-    candidates.append(Path(__file__).resolve().parents[2] / "build" / "wdp_cli")
+    candidates.append(config.BUILD_DIR / "wdp_cli")
     for c in candidates:
         if c.exists():
             return str(c)

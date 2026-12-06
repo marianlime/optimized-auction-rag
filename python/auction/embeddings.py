@@ -16,8 +16,10 @@ model, so putting it in only adds noise to the vector.
 
 import numpy as np
 
+from auction import config
+
 _MODEL = None
-_MODEL_NAME = "BAAI/bge-small-en-v1.5"
+_MODEL_NAME = config.EMBEDDING_MODEL
 
 
 def get_model():

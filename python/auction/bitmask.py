@@ -1,4 +1,7 @@
-def build_mask(bit_indexes, width=256) -> int:
+from auction.config import MASK_WIDTH
+
+
+def build_mask(bit_indexes, width=MASK_WIDTH) -> int:
   mask = 0
 
   for idx in bit_indexes:
@@ -17,7 +20,7 @@ def mask_union(mask_a: int, mask_b: int) -> int:
   return mask_a | mask_b
 
 
-def mask_to_bitstring(mask: int, width=256) -> str:
+def mask_to_bitstring(mask: int, width=MASK_WIDTH) -> str:
   """
   Render for Postgres bit(256). Convention: string position i == bit_index i,
   matching the original string-based masks already stored in the DB.
@@ -35,6 +38,6 @@ def mask_from_bitstring(bits: str) -> int:
   return mask
 
 
-def mask_to_hex(mask: int, width=256) -> str:
+def mask_to_hex(mask: int, width=MASK_WIDTH) -> str:
   """Fixed-width hex form used to pass masks to the C++ core."""
   return f"{mask:0{width // 4}x}"

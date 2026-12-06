@@ -21,6 +21,8 @@ because a listing says "PowerEdge" where a buyer says "server".
 
 import re
 
+from auction.config import LEXICAL_MIN_TERM_LENGTH
+
 KEYWORD_ALIASES = {
     "server": ["server", "poweredge", "proliant", "supermicro", "ucs"],
     "servers": ["server", "poweredge", "proliant", "supermicro", "ucs"],
@@ -128,7 +130,7 @@ def profile_terms(bidder) -> list[str]:
     `interests` list is hidden ground truth and must never be read here.
     """
     words = re.findall(r"[a-z0-9]+", bidder["profile"].lower())
-    return sorted({w for w in words if len(w) >= 4 and w not in _STOPWORDS})
+    return sorted({w for w in words if len(w) >= LEXICAL_MIN_TERM_LENGTH and w not in _STOPWORDS})
 
 
 def relevance_lexical(item, bidder) -> int:

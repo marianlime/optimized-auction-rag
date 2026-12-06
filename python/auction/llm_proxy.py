@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.request
 
+from auction import config
 from auction.valuation import value_bundle
 
 ACTION_SCHEMA = {
@@ -65,16 +66,19 @@ BUNDLES_SCHEMA = {
 
 
 def _endpoint() -> str:
-    return os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/")
+    return config.OLLAMA_URL.rstrip("/")
 
 
 def default_model() -> str:
-    return os.environ.get("OLLAMA_MODEL", "qwen3")
+    return config.DEFAULT_MODEL
 
 
-def call_ollama_chat(messages, schema=ACTION_SCHEMA, model=None, temperature=0.2,
-                     num_predict=800, seed=0, think=False, num_ctx=16384,
-                     timeout=300, retries=3):
+def call_ollama_chat(messages, schema=ACTION_SCHEMA, model=None,
+                     temperature=config.LLM_TEMPERATURE,
+                     num_predict=config.LLM_NUM_PREDICT, seed=0, think=False,
+                     num_ctx=config.LLM_NUM_CTX,
+                     timeout=config.LLM_TIMEOUT_SECONDS,
+                     retries=config.LLM_RETRIES):
     """POST to Ollama /api/chat (non-streaming). Returns the parsed response body.
 
     num_ctx is set explicitly: Ollama defaults to a 4096-token window, which
@@ -221,8 +225,9 @@ def parse_action(body, bidder, candidate_items):
     }
 
 
-def llm_proxy_bid(bidder, candidate_items, max_bundle_size=3, model=None,
-                  temperature=0.2, seed=0, timeout=300):
+def llm_proxy_bid(bidder, candidate_items, max_bundle_size=config.MAX_BUNDLE_SIZE,
+                  model=None, temperature=config.LLM_TEMPERATURE, seed=0,
+                  timeout=config.LLM_TIMEOUT_SECONDS):
     messages = build_messages(bidder, candidate_items, max_bundle_size)
     body = call_ollama_chat(
         messages, model=model, temperature=temperature, seed=seed, timeout=timeout
@@ -313,11 +318,14 @@ def parse_bundles(body, bidder, candidate_items):
     }
 
 
-def llm_proxy_bundles(bidder, candidate_items, max_bundle_size=3, n_bundles=5,
-                      model=None, temperature=0.2, seed=0, timeout=300):
+def llm_proxy_bundles(bidder, candidate_items,
+                      max_bundle_size=config.MAX_BUNDLE_SIZE,
+                      n_bundles=config.N_BUNDLES_XOR, model=None,
+                      temperature=config.LLM_TEMPERATURE, seed=0,
+                      timeout=config.LLM_TIMEOUT_SECONDS):
     messages = build_bundles_messages(bidder, candidate_items, max_bundle_size, n_bundles)
     body = call_ollama_chat(
         messages, schema=BUNDLES_SCHEMA, model=model, temperature=temperature,
-        seed=seed, num_predict=1600, timeout=timeout,
+        seed=seed, num_predict=config.LLM_NUM_PREDICT_XOR, timeout=timeout,
     )
     return parse_bundles(body, bidder, candidate_items)
