@@ -62,8 +62,27 @@ def committed_exposure_cents(conn, auction_id: int, bidder_id: int) -> int:
     )
     return cur.fetchone()[0]
 
+def resolve_xor_group(bidder_id: int, xor_group=None) -> int:
+  """
+  Which alternative-set a bid belongs to.
+
+  Bids sharing an xor_group are mutually exclusive, so at most one of them can
+  win. Bids in different groups can win together.
+
+    group given -> use it
+    no group    -> the bidder is their own group
+
+  Important: that fallback is the old one-bundle-per-bidder rule expressed in
+  the new key. A caller that knows nothing about XOR groups therefore keeps
+  precisely the behaviour it had before the column existed. This is not a
+  default for convenience. It is what makes the column a no-op until something
+  deliberately uses it.
+  """
+  return bidder_id if xor_group is None else xor_group
+
 def insert_raw_bid(conn, auction_id: int, bidder_id: int, price_cents: int,
-                   item_mask: int, status: str, reject_reasons=None) -> int:
+                   item_mask: int, status: str, reject_reasons=None,
+                   xor_group=None) -> int:
   with conn.cursor() as cur:
     cur.execute(
       """
@@ -73,13 +92,14 @@ def insert_raw_bid(conn, auction_id: int, bidder_id: int, price_cents: int,
         price_cents,
         item_mask,
         status,
-        reject_reasons
+        reject_reasons,
+        xor_group
       )
-      VALUES (%s, %s, %s, %s::bit(256), %s, %s)
+      VALUES (%s, %s, %s, %s::bit(256), %s, %s, %s)
       RETURNING bid_id
       """,
       (auction_id, bidder_id, price_cents, mask_to_bitstring(item_mask),
-       status, reject_reasons),
+       status, reject_reasons, resolve_xor_group(bidder_id, xor_group)),
     )
     return cur.fetchone()[0]
 
@@ -90,7 +110,7 @@ def insert_bid(conn, auction_id: int, bidder_id: int, price_cents: int, item_ids
 
 def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
                price_cents: int, shown_item_ids=None, max_bundle_size=None,
-               enforce_reserve=True) -> dict:
+               enforce_reserve=True, xor_group=None) -> dict:
   """
   The validation gate. Every proxy action enters the book through here.
 
@@ -103,6 +123,12 @@ def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
     list -> the retrieval window this bidder saw. Anything outside it is a
             hallucination. Always pass this for an LLM proxy
     None -> skip the provenance check, for the full-catalogue reference case
+
+  xor_group:
+    value -> this bid is one alternative in that set. At most one bid in the
+             set can win, so this is how a proxy offers "either A or B"
+    None  -> the bidder is their own group, which is the old
+             one-bundle-per-bidder behaviour. Pass nothing and nothing changes
   """
   catalogue = list_items(conn, auction_id)
   committed = committed_exposure_cents(conn, auction_id, bidder["bidder_id"])
@@ -126,13 +152,19 @@ def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
   status = "accepted" if result["valid"] else "rejected"
   reasons = [v["code"] for v in result["violations"]] or None
 
+  # Resolved here rather than left to insert_raw_bid, so the value we return
+  # is the group the row actually carries.
+  group = resolve_xor_group(bidder["bidder_id"], xor_group)
+
   bid_id = insert_raw_bid(
-    conn, auction_id, bidder["bidder_id"], price_cents, item_mask, status, reasons
+    conn, auction_id, bidder["bidder_id"], price_cents, item_mask, status, reasons,
+    xor_group=group
   )
 
   return {
     "bid_id": bid_id,
     "status": status,
+    "xor_group": group,
     "violations": result["violations"],
   }
 

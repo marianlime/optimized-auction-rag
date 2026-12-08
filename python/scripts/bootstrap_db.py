@@ -11,6 +11,7 @@ FILES = [
     "005_bid_status.sql",
     "006_item_vec.sql",
     "007_item_category.sql",
+    "008_xor_group.sql",
 ]
 
 

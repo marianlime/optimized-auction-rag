@@ -72,7 +72,7 @@ def load_bids(conn, auction_id: int):
     with conn.cursor() as cur:
         cur.execute(
             """
-            SELECT bid_id, bidder_id, price_cents, item_mask
+            SELECT bid_id, bidder_id, price_cents, item_mask, xor_group
             FROM auction_bids
             WHERE auction_id = %s
               AND active = true
@@ -89,6 +89,10 @@ def load_bids(conn, auction_id: int):
             "bidder_id": row[1],
             "price_cents": row[2],
             "item_mask": mask_from_bitstring(str(row[3])),
+            # A row written before 008 ran has no group. Fall back to the
+            # bidder, which is the exclusivity key the solver used anyway, so
+            # an un-migrated book still produces the same allocation.
+            "xor_group": row[1] if row[4] is None else row[4],
         }
         for row in rows
     ]
