@@ -40,27 +40,61 @@ def build_bid_mask_from_item_ids(conn, auction_id: int, item_ids: list[int]) -> 
   bit_indexes = get_bit_indexes(conn, auction_id, item_ids)
   return build_mask(bit_indexes)
 
-def committed_exposure_cents(conn, auction_id: int, bidder_id: int) -> int:
+def committed_exposure_breakdown(conn, auction_id: int, bidder_id: int) -> dict:
   """
-  What this bidder has already committed on accepted bids.
+  What this bidder could still be made to pay, and what a naive count thinks.
 
-  The budget check needs this. A bidder that has spent most of its budget
-  should not be able to bid the full amount again, and an agent that has lost
-  track of what it already committed is exactly the failure worth catching.
+  exposure_cents is the real figure: the highest-priced accepted bid in each
+  xor_group, summed across groups. At most one bid per group can win, so a
+  bidder offering five alternatives at £1,000 is liable for £1,000, not
+  £5,000.
+
+  cumulative_cents is the old rule, which summed every accepted bid. It is
+  kept because the difference is worth reporting rather than quietly fixing:
+  it shows how much the gate was over-counting, and lets a run demonstrate
+  that no published result moved.
+
+  Important: the per-group figure is the one the budget check uses. Summing
+  mutually exclusive alternatives charged a bidder for bundles it could never
+  win at once, which produced BUDGET_EXCEEDED rejections that look like agent
+  failures in the rejection-rate metric but are an accounting artifact.
+
+  Returns {"exposure_cents", "cumulative_cents", "overcount_cents"}.
   """
   with conn.cursor() as cur:
     cur.execute(
       """
-      SELECT COALESCE(SUM(price_cents), 0)
-      FROM auction_bids
-      WHERE auction_id = %s
-        AND bidder_id = %s
-        AND active = true
-        AND status = 'accepted'
+      SELECT
+        COALESCE(SUM(group_max), 0),
+        COALESCE(SUM(group_total), 0)
+      FROM (
+        SELECT
+          MAX(price_cents) AS group_max,
+          SUM(price_cents) AS group_total
+        FROM auction_bids
+        WHERE auction_id = %s
+          AND bidder_id = %s
+          AND active = true
+          AND status = 'accepted'
+        GROUP BY COALESCE(xor_group, bidder_id)
+      ) g
       """,
       (auction_id, bidder_id),
     )
-    return cur.fetchone()[0]
+    exposure, cumulative = cur.fetchone()
+
+  return {
+    "exposure_cents": exposure,
+    "cumulative_cents": cumulative,
+    "overcount_cents": cumulative - exposure,
+  }
+
+def committed_exposure_cents(conn, auction_id: int, bidder_id: int) -> int:
+  """
+  What this bidder has already committed on accepted bids, counted per
+  xor_group. See committed_exposure_breakdown for why, and for the old figure.
+  """
+  return committed_exposure_breakdown(conn, auction_id, bidder_id)["exposure_cents"]
 
 def resolve_xor_group(bidder_id: int, xor_group=None) -> int:
   """
@@ -131,7 +165,8 @@ def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
              one-bundle-per-bidder behaviour. Pass nothing and nothing changes
   """
   catalogue = list_items(conn, auction_id)
-  committed = committed_exposure_cents(conn, auction_id, bidder["bidder_id"])
+  exposure = committed_exposure_breakdown(conn, auction_id, bidder["bidder_id"])
+  committed = exposure["exposure_cents"]
 
   result = validate_bid(
     item_ids=item_ids,
@@ -166,6 +201,8 @@ def submit_bid(conn, auction_id: int, bidder: dict, item_ids: list[int],
     "status": status,
     "xor_group": group,
     "violations": result["violations"],
+    # Exposure as it stood before this bid, both ways of counting it.
+    "exposure": exposure,
   }
 
 def rejection_stats(conn, auction_id: int) -> dict:

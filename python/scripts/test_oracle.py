@@ -14,6 +14,7 @@ The rest check properties that must hold whatever the instance:
   2. the parts sum to the reported total
   3. the optimum is at least as good as any single bidder's best bundle
   4. repeated runs give the same answer
+  5. the denominator guard fires on allocations the oracle cannot bound
 
 Stdlib only, no database.
 
@@ -29,7 +30,12 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from auction.bidders import SYNTHETIC_BIDDERS
-from auction.oracle import enumerate_valued_bundles, solve_oracle_allocation
+from auction.oracle import (
+    DenominatorMismatch,
+    check_denominator_applies,
+    enumerate_valued_bundles,
+    solve_oracle_allocation,
+)
 
 # Mirrors seed_demo_data.py rows; item_id == bit_index for simplicity.
 ITEM_POOL = [
@@ -134,6 +140,29 @@ def main():
     again = solve_oracle_allocation(items, SYNTHETIC_BIDDERS, max_bundle_size=3)
     assert again["total_value_cents"] == result["total_value_cents"]
     print("  ok: deterministic")
+
+    # The denominator guard. The oracle gives each bidder one bundle, so it is
+    # only an upper bound for allocations that do the same. Since winner
+    # determination is keyed on xor_group, that is no longer automatic.
+    check_denominator_applies([])
+    check_denominator_applies([{"bid_id": 1, "bidder_id": 1},
+                               {"bid_id": 2, "bidder_id": 2}])
+    try:
+        check_denominator_applies([{"bid_id": 1, "bidder_id": 1},
+                                   {"bid_id": 2, "bidder_id": 1}])
+    except DenominatorMismatch:
+        pass
+    else:
+        raise AssertionError("guard failed to fire on a multi-bundle allocation")
+    print("  ok: denominator guard fires only when a bidder wins several bundles")
+
+    # It must also accept the oracle's own allocation, which is the thing it
+    # certifies. A guard that rejected that would be useless.
+    check_denominator_applies([
+        {"bid_id": i, "bidder_id": entry["bidder_id"]}
+        for i, entry in enumerate(result["allocation"])
+    ])
+    print("  ok: the oracle's own allocation satisfies the guard")
 
     print("all oracle tests passed")
 

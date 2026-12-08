@@ -49,11 +49,17 @@ def vcg_payments(bids, solve_fn=None, enforce_one_bundle_per_bidder=True):
 
     i.e. the welfare the others could have achieved had i not participated,
     minus the welfare they actually achieve alongside i. Costs one extra
-    winner-determination solve per winner.
+    winner-determination solve per winning bidder.
+
+    i is a bidder, not a bundle. v_i sums every bundle that bidder won, and
+    W(N \\ {i}) removes all of their bids regardless of xor_group, because the
+    strategic agent is the bidder. core_analysis takes the same view when it
+    enumerates coalitions.
 
     Returns {
         "total_welfare_cents": int,
-        "winners": [{bidder_id, bid_id, value_cents, payment_cents, surplus_cents}],
+        "winners": [{bidder_id, bid_id, bid_ids, value_cents, payment_cents,
+                     surplus_cents}],   # one entry per winning bidder
         "revenue_cents": int,
         "individually_rational": bool,   # every surplus >= 0
     }
@@ -64,15 +70,33 @@ def vcg_payments(bids, solve_fn=None, enforce_one_bundle_per_bidder=True):
     allocation = solve_fn(bids, enforce_one_bundle_per_bidder=enforce)
     welfare = allocation["total_value_cents"]
 
-    winners = []
+    # Group the realised allocation by bidder before pricing it.
+    #
+    # Important: a bidder holding several xor_groups can win several bundles,
+    # and VCG charges the agent once for the harm it does in total. Pricing
+    # each bundle separately would leave that bidder's *other* winning bundles
+    # inside "welfare of others", understating the externality and charging
+    # them once per bundle against an inflated base.
+    #
+    # With one bundle per bidder this is exactly the old calculation, so every
+    # existing settlement is unchanged.
+    won_by_bidder = {}
     for win in allocation["winning_bids"]:
-        bidder_id = win["bidder_id"]
-        value = win["price_cents"]
+        entry = won_by_bidder.setdefault(
+            win["bidder_id"], {"value_cents": 0, "bid_ids": []}
+        )
+        entry["value_cents"] += win["price_cents"]
+        entry["bid_ids"].append(win["bid_id"])
+
+    winners = []
+    for bidder_id, won in sorted(won_by_bidder.items()):
+        value = won["value_cents"]
 
         without_i = [b for b in bids if b["bidder_id"] != bidder_id]
         welfare_without_i = _welfare(without_i, solve_fn, enforce)
 
-        # What the other bidders actually receive in the realised allocation.
+        # What the other bidders actually receive in the realised allocation,
+        # with every one of this bidder's bundles taken out.
         welfare_others = welfare - value
         payment = welfare_without_i - welfare_others
 
@@ -82,7 +106,10 @@ def vcg_payments(bids, solve_fn=None, enforce_one_bundle_per_bidder=True):
 
         winners.append({
             "bidder_id": bidder_id,
-            "bid_id": win["bid_id"],
+            # bid_id stays scalar in the ordinary single-bundle case, because
+            # that is what callers read. bid_ids is always the full list.
+            "bid_id": won["bid_ids"][0] if len(won["bid_ids"]) == 1 else None,
+            "bid_ids": list(won["bid_ids"]),
             "value_cents": value,
             "payment_cents": payment,
             "surplus_cents": value - payment,
@@ -103,13 +130,25 @@ def pay_as_bid_payments(bids, solve_fn=None, enforce_one_bundle_per_bidder=True)
     solve_fn = solve_fn or _default_solver()
     allocation = solve_fn(bids, enforce_one_bundle_per_bidder=enforce_one_bundle_per_bidder)
 
+    # Aggregated per bidder, to match vcg_payments. Revenue is a sum either
+    # way, but a bidder must not appear twice when the two rules are compared
+    # or when core_analysis reads surpluses off the winner list.
+    won_by_bidder = {}
+    for w in allocation["winning_bids"]:
+        entry = won_by_bidder.setdefault(
+            w["bidder_id"], {"value_cents": 0, "bid_ids": []}
+        )
+        entry["value_cents"] += w["price_cents"]
+        entry["bid_ids"].append(w["bid_id"])
+
     winners = [{
-        "bidder_id": w["bidder_id"],
-        "bid_id": w["bid_id"],
-        "value_cents": w["price_cents"],
-        "payment_cents": w["price_cents"],
+        "bidder_id": bidder_id,
+        "bid_id": won["bid_ids"][0] if len(won["bid_ids"]) == 1 else None,
+        "bid_ids": list(won["bid_ids"]),
+        "value_cents": won["value_cents"],
+        "payment_cents": won["value_cents"],
         "surplus_cents": 0,
-    } for w in allocation["winning_bids"]]
+    } for bidder_id, won in sorted(won_by_bidder.items())]
 
     return {
         "total_welfare_cents": allocation["total_value_cents"],
@@ -142,6 +181,10 @@ def core_analysis(bids, settlement, solve_fn=None, enforce_one_bundle_per_bidder
     enforce = enforce_one_bundle_per_bidder
 
     revenue = settlement["revenue_cents"]
+    # Safe as a dict because both payment rules emit one entry per bidder. If
+    # they emitted one per winning bundle, a multi-bundle winner's surplus
+    # would be silently overwritten here rather than summed, and the coalition
+    # test would understate what that bidder brings.
     surplus = {w["bidder_id"]: w["surplus_cents"] for w in settlement["winners"]}
     bidder_ids = sorted({b["bidder_id"] for b in bids})
 

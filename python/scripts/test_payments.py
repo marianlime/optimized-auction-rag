@@ -13,6 +13,8 @@ The cases build up in order:
   4. the core              -> that same outcome is NOT in the core
   5. pay-as-bid            -> more revenue, but zero surplus by construction
   6. binding alternatives  -> only the best forgone allocation moves payments
+  7. multi-bundle winners  -> one charge per bidder, not one per bundle
+  8. same-group bids       -> still mutually exclusive
 
 Case 4 is the one worth reading. VCG collects 1000 of 2000 welfare, but bidder
 3 alone would have paid 1500 for the pair. The seller is leaving money on the
@@ -33,9 +35,12 @@ A, B = 0b01, 0b10
 AB = 0b11
 
 
-def bid(bid_id, bidder_id, price, mask):
-    return {"bid_id": bid_id, "bidder_id": bidder_id,
-            "price_cents": price, "item_mask": mask}
+def bid(bid_id, bidder_id, price, mask, group=None):
+    b = {"bid_id": bid_id, "bidder_id": bidder_id,
+         "price_cents": price, "item_mask": mask}
+    if group is not None:
+        b["xor_group"] = group
+    return b
 
 
 def payments_by_bidder(result):
@@ -106,6 +111,51 @@ def main():
         for w in res["winners"]:
             assert 0 <= w["payment_cents"] <= w["value_cents"], (label, w)
     print("  ok: 0 <= payment <= value for every winner (individually rational)")
+
+    # 8. A bidder holding two xor_groups can win two bundles, and VCG charges
+    #    the agent once for the harm it does in total.
+    #
+    #    By hand: bidder 1 takes both items for 1000 + 900 = 1900. Without
+    #    bidder 1 the other two take both for 600 + 500 = 1100, and alongside
+    #    bidder 1 they receive nothing, so p_1 = 1100 - 0 = 1100.
+    #
+    #    Pricing each bundle separately would leave bidder 1's own other bundle
+    #    inside "welfare of others" and give 200 + 100 = 300 instead. That is
+    #    the specific error this case exists to catch.
+    multi = [
+        bid(1, 1, 1000, A, group=10),
+        bid(2, 1, 900, B, group=20),
+        bid(3, 2, 600, A, group=30),
+        bid(4, 3, 500, B, group=40),
+    ]
+    r_multi = vcg_payments(multi)
+    assert r_multi["total_welfare_cents"] == 1900, r_multi
+    assert len(r_multi["winners"]) == 1, r_multi
+    w_multi = r_multi["winners"][0]
+    assert w_multi["bidder_id"] == 1, w_multi
+    assert sorted(w_multi["bid_ids"]) == [1, 2], w_multi
+    assert w_multi["value_cents"] == 1900, w_multi
+    assert w_multi["payment_cents"] == 1100, w_multi
+    assert 0 <= w_multi["payment_cents"] <= w_multi["value_cents"], w_multi
+    print("  ok: a bidder winning two bundles is charged once (1100, not 200+100)")
+
+    # 9. Two bids in the SAME group are alternatives, so at most one can win
+    #    and the aggregation above must not fire.
+    alts = [bid(1, 1, 1000, A, group=10), bid(2, 1, 900, B, group=10)]
+    r_alts = vcg_payments(alts)
+    assert r_alts["total_welfare_cents"] == 1000, r_alts
+    assert len(r_alts["winners"]) == 1, r_alts
+    assert r_alts["winners"][0]["value_cents"] == 1000, r_alts
+    assert r_alts["winners"][0]["bid_ids"] == [1], r_alts
+    print("  ok: alternatives sharing a group stay mutually exclusive")
+
+    # 10. Pay-as-bid aggregates the same way, so the two rules stay comparable.
+    from auction.payments import pay_as_bid_payments
+    pab = pay_as_bid_payments(multi)
+    assert len(pab["winners"]) == 1, pab
+    assert pab["winners"][0]["value_cents"] == 1900, pab
+    assert pab["revenue_cents"] == 1900, pab
+    print("  ok: pay-as-bid reports one entry per bidder too")
 
     print("all payment tests passed")
 

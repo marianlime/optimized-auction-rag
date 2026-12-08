@@ -8,7 +8,7 @@ from auction.proxy import (
     proxy_best_bid,
     full_catalogue_proxy_bid,
 )
-from auction.oracle import solve_oracle_allocation
+from auction.oracle import check_denominator_applies, solve_oracle_allocation
 from auction.retrieval import list_items
 from auction.validation import validate_bid, violation_codes
 from auction.wdp import solve
@@ -356,6 +356,10 @@ def run_retrieval_augmented_mechanism(
             if retrieval_mode == "full"
             else min(top_k, item_count) / item_count
         )
+
+        # The denominator allows one bundle per bidder. Verify the allocation
+        # does too, before dividing by it.
+        check_denominator_applies(allocation["winning_bids"])
 
         round_metrics = {
             "round_id": round_id,
