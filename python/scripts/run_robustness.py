@@ -31,12 +31,15 @@ against the unlimited-bid optimum, so the format loss stays visible throughout.
 """
 
 import argparse
+import csv
+import statistics
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from auction import config
 from auction.bidder_gen import generate_bidders
 from auction.bidders import SYNTHETIC_BIDDERS
 from auction.db import get_conn
@@ -108,46 +111,99 @@ def run_synergy(items, m_values, max_bundle_size, scales):
     print("chosen synergy magnitudes.")
 
 
-def run_bidders(items, m_values, max_bundle_size, counts, seed, menu_cap,
-                engine="bb"):
+def run_bidders(items, m_values, max_bundle_size, counts, seeds, menu_cap,
+                engine="bb", csv_path=None):
+    """
+    Welfare against market thickness, at several restricted bidding languages.
+
+    Important: a seed draws a fresh population at every bidder count, so these
+    are not nested samples. Adding a bidder is not the same experiment as
+    drawing a larger population, and the spread reported across seeds is across
+    populations rather than within one. Several seeds are worth running because
+    some of these columns move a lot more than others.
+    """
     print("Market thickness (procedurally generated bidders)")
     print("=================================================")
     print("Bidders are sampled from the same archetypes as the hand-written five;")
     print("only interests, archetype and budget matter here, so no LLM is involved.")
-    print(f"Items: {len(items)}, seed: {seed}, engine: {engine}, menu cap: "
-          f"{menu_cap if menu_cap else 'none (exact)'}")
+    print(f"Items: {len(items)}, seeds: {list(seeds)}, engine: {engine}, "
+          f"menu cap: {menu_cap if menu_cap else 'none (exact)'}")
     if menu_cap:
         print("Each bidder's menu is truncated to its top bundles by value. Run")
         print("`--mode capcheck` for the exactness and convergence evidence.")
     print()
 
+    records = []
+    for n in counts:
+        for seed in seeds:
+            bidders = generate_bidders(n, seed=seed)
+            t0 = time.perf_counter()
+            menus = [enumerate_valued_bundles(items, b, max_bundle_size) for b in bidders]
+            if menu_cap:
+                menus = [menu[:menu_cap] for menu in menus]
+            optimum = optimum_of(menus, bidders, engine)
+            elapsed = time.perf_counter() - t0
+
+            for m in m_values:
+                w = welfare_at_m(menus, bidders, m)
+                records.append({
+                    "bidders": n,
+                    "seed": seed,
+                    "optimum_cents": optimum,
+                    "m": m,
+                    "restricted_welfare_cents": w,
+                    "share": w / optimum if optimum else 0.0,
+                    "solve_seconds": elapsed,
+                })
+
     header = f"{'bidders':>7} | {'optimum':>12} |"
     for m in m_values:
-        header += f" {('M=' + str(m)):>16} |"
-    header += f" {'build':>7}"
+        header += f" {('M=' + str(m) + ' share'):>18} |"
     print(header)
     print("-" * len(header))
 
     for n in counts:
-        bidders = generate_bidders(n, seed=seed)
-        t0 = time.perf_counter()
-        menus = [enumerate_valued_bundles(items, b, max_bundle_size) for b in bidders]
-        if menu_cap:
-            menus = [menu[:menu_cap] for menu in menus]
-        optimum = optimum_of(menus, bidders, engine)
-        elapsed = time.perf_counter() - t0
-
-        row = f"{n:>7} | {money(optimum):>12} |"
+        opts = [r["optimum_cents"] for r in records
+                if r["bidders"] == n and r["m"] == m_values[0]]
+        row = f"{n:>7} | {money(statistics.mean(opts)):>12} |"
         for m in m_values:
-            w = welfare_at_m(menus, bidders, m)
-            share = w / optimum if optimum else 0.0
-            row += f" {money(w):>10} {share:>4.0%} |"
-        row += f" {elapsed:>6.1f}s"
+            shares = [r["share"] for r in records if r["bidders"] == n and r["m"] == m]
+            spread = max(shares) - min(shares)
+            row += f"  {statistics.mean(shares):>6.0%} (range {spread:>4.0%}) |"
         print(row)
 
     print()
     print("More bidders means more competition for the same goods, so the optimum")
     print("rises while each restricted bidding language recovers a different share.")
+    print("The range column is the spread across populations. A column with a wide")
+    print("range needs more seeds before it is worth plotting.")
+
+    if csv_path:
+        path = Path(csv_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=[
+                "n_items", "bidders", "seed", "m", "optimum_cents",
+                "restricted_welfare_cents", "share", "engine", "menu_cap",
+                "solve_seconds",
+            ])
+            writer.writeheader()
+            for r in records:
+                writer.writerow({
+                    "n_items": len(items),
+                    "bidders": r["bidders"],
+                    "seed": r["seed"],
+                    "m": r["m"],
+                    "optimum_cents": r["optimum_cents"],
+                    "restricted_welfare_cents": r["restricted_welfare_cents"],
+                    "share": f"{r['share']:.6f}",
+                    "engine": engine,
+                    "menu_cap": menu_cap,
+                    "solve_seconds": f"{r['solve_seconds']:.3f}",
+                })
+        # One row per (bidders, seed, M), not the means, so the ranges above
+        # stay derivable from the file rather than only from the printout.
+        print(f"\nwrote {path} ({len(records)} rows)")
 
 
 def run_capcheck(items, max_bundle_size, exact_counts, capped_counts, caps, seed):
@@ -261,6 +317,13 @@ def main():
     parser.add_argument("--scales", default="0,0.5,1.0,1.5,2.0")
     parser.add_argument("--counts", default="3,5,10,20")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--seeds", default=None,
+                        help="comma-separated seeds for --mode bidders. "
+                             "Defaults to just --seed")
+    parser.add_argument("--csv", nargs="?", default=None,
+                        const=str(config.BIDDER_SWEEP_CSV),
+                        help="write --mode bidders results here. Bare flag "
+                             "uses config.BIDDER_SWEEP_CSV")
     parser.add_argument("--menu-cap", type=int, default=200,
                         help="truncate each bidder's menu to its top N bundles "
                              "(0 = exact; see --mode capcheck for justification)")
@@ -289,9 +352,11 @@ def main():
                      [int(x) for x in args.capped_counts.split(",")],
                      [int(x) for x in args.caps.split(",")], args.seed)
     else:
+        seeds = ([int(x) for x in args.seeds.split(",")] if args.seeds
+                 else [args.seed])
         run_bidders(items, m_values, args.max_bundle_size,
-                    [int(x) for x in args.counts.split(",")], args.seed,
-                    args.menu_cap, args.engine)
+                    [int(x) for x in args.counts.split(",")], seeds,
+                    args.menu_cap, args.engine, args.csv)
 
 
 if __name__ == "__main__":

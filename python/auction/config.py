@@ -42,6 +42,12 @@ XOR_RESULTS_CSV = RESULTS_DIR / "xor_results.csv"
 SWEEP_CSV = RESULTS_DIR / "sweep_10seed.csv"
 SWEEP_PICKS_CSV = RESULTS_DIR / "sweep_picks.csv"
 
+# OR-of-XOR, once exclusivity moved from bidder_id to xor_group. The first
+# holds the controlled comparison at one retrieval width; the second sweeps
+# the width, which is where the interesting part shows up.
+OR_XOR_CSV = RESULTS_DIR / "or_xor_language_gain.csv"
+BIDDER_SWEEP_CSV = RESULTS_DIR / "bidder_sweep.csv"
+
 # --- catalogues ----------------------------------------------------------
 # Two auctions exist. The 28-item one is the headline catalogue; the 200-item
 # one exists because a claim about 20+ items cannot be tested on a catalogue
