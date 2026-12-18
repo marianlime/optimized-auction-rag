@@ -127,6 +127,168 @@ def solve_oracle_allocation(items, bidders, max_bundle_size=3, synergy_scale=1.0
     return solve_assignment(menus, bidders)
 
 
+def solve_oracle_allocation_milp(
+    items, bidders, max_bundle_size=3, synergy_scale=1.0,
+    max_bundles_per_bidder=None, enforce_budget=True, time_limit=None,
+):
+    """
+    The generalised denominator: a bidder may win several disjoint bundles.
+
+    solve_oracle_allocation recurses over bidders and gives each one bundle,
+    which makes it an upper bound only for allocations that do the same. Since
+    winner determination is keyed on xor_group, allocations no longer do: on
+    auction 1 a multi-group allocation reaches 100.3% of it, which is what
+    check_denominator_applies exists to catch.
+
+    This drops the one-bundle assumption and states the problem directly, with
+    one binary x_j per (bidder, bundle) pair:
+
+        maximise    sum_j  value_j * x_j
+        subject to
+            every item    sum of x_j over bundles containing it  <= 1
+            every bidder  sum of value_j * x_j over its bundles   <= budget
+            every bidder  sum of x_j over its bundles             <= max_bundles
+
+    Important: the budget row is what stops the generalisation being vacuous.
+    value_bundle caps each bundle at the bidder's budget individually, so
+    without that row a bidder could be credited with several bundles each at
+    its cap and be charged far past what it could ever pay. That is the same
+    double-counting the per-group exposure rule fixed on the bidding side.
+
+    max_bundles_per_bidder:
+      1    -> must reproduce solve_oracle_allocation exactly. test_oracle
+              checks it, because a denominator that disagreed with the one
+              behind every published figure would silently reprice the project
+      None -> unlimited, bounded only by items and budget. The real
+              generalised denominator
+
+    Solved with scipy.optimize.milp, which carries HiGHS, so this needs no
+    dependency the project did not already have. Imported inside the function
+    to keep the rest of this module stdlib-only.
+
+    Returns the same shape as solve_oracle_allocation, plus "status" and
+    "bundles_per_bidder". Several entries may share a bidder_id.
+    """
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
+
+    menus = [
+        enumerate_valued_bundles(items, bidder, max_bundle_size, synergy_scale)
+        for bidder in bidders
+    ]
+
+    # Flatten to one column per (bidder, bundle).
+    columns = []
+    for bidder_idx, menu in enumerate(menus):
+        for bundle in menu:
+            columns.append((bidder_idx, bundle))
+
+    if not columns:
+        return {
+            "total_value_cents": 0,
+            "allocation": [],
+            "menu_sizes": {b["bidder_id"]: 0 for b in bidders},
+            "status": "empty",
+            "bundles_per_bidder": {},
+        }
+
+    values = np.array([bundle["value_cents"] for _, bundle in columns], dtype=float)
+
+    constraints = []
+
+    # One row per item: it can be used at most once across the whole allocation.
+    item_rows, item_cols = [], []
+    row_of_item = {}
+    for col_idx, (_, bundle) in enumerate(columns):
+        for item_id in bundle["item_ids"]:
+            row = row_of_item.setdefault(item_id, len(row_of_item))
+            item_rows.append(row)
+            item_cols.append(col_idx)
+
+    item_matrix = coo_matrix(
+        ([1.0] * len(item_rows), (item_rows, item_cols)),
+        shape=(len(row_of_item), len(columns)),
+    ).tocsr()
+    constraints.append(LinearConstraint(item_matrix, -np.inf, 1))
+
+    # Per-bidder rows. Built together so the matrices stay sparse.
+    cols_by_bidder = {}
+    for col_idx, (bidder_idx, _) in enumerate(columns):
+        cols_by_bidder.setdefault(bidder_idx, []).append(col_idx)
+
+    if enforce_budget:
+        rows, cols, data, upper = [], [], [], []
+        for row, (bidder_idx, col_idxs) in enumerate(sorted(cols_by_bidder.items())):
+            for col_idx in col_idxs:
+                rows.append(row)
+                cols.append(col_idx)
+                data.append(values[col_idx])
+            upper.append(float(bidders[bidder_idx]["budget_cents"]))
+        budget_matrix = coo_matrix(
+            (data, (rows, cols)), shape=(len(upper), len(columns))
+        ).tocsr()
+        constraints.append(LinearConstraint(budget_matrix, -np.inf, upper))
+
+    if max_bundles_per_bidder is not None:
+        rows, cols = [], []
+        for row, (_, col_idxs) in enumerate(sorted(cols_by_bidder.items())):
+            for col_idx in col_idxs:
+                rows.append(row)
+                cols.append(col_idx)
+        count_matrix = coo_matrix(
+            ([1.0] * len(rows), (rows, cols)),
+            shape=(len(cols_by_bidder), len(columns)),
+        ).tocsr()
+        constraints.append(
+            LinearConstraint(count_matrix, -np.inf, float(max_bundles_per_bidder))
+        )
+
+    options = {}
+    if time_limit is not None:
+        options["time_limit"] = time_limit
+
+    result = milp(
+        c=-values,                       # milp minimises, so negate to maximise
+        constraints=constraints,
+        integrality=np.ones(len(columns)),
+        bounds=Bounds(0, 1),
+        options=options or None,
+    )
+
+    if result.x is None:
+        raise RuntimeError(f"MILP did not return a solution: {result.message}")
+
+    chosen = [i for i, v in enumerate(result.x) if v > 0.5]
+    total = int(round(sum(values[i] for i in chosen)))
+
+    allocation = []
+    counts = {}
+    for col_idx in chosen:
+        bidder_idx, bundle = columns[col_idx]
+        bidder = bidders[bidder_idx]
+        counts[bidder["bidder_id"]] = counts.get(bidder["bidder_id"], 0) + 1
+        allocation.append({
+            "bidder_id": bidder["bidder_id"],
+            "bidder_name": bidder["name"],
+            "value_cents": bundle["value_cents"],
+            "item_ids": bundle["item_ids"],
+            "item_names": bundle["item_names"],
+        })
+
+    allocation.sort(key=lambda entry: (entry["bidder_id"], -entry["value_cents"]))
+
+    return {
+        "total_value_cents": total,
+        "allocation": allocation,
+        "menu_sizes": {
+            bidders[i]["bidder_id"]: len(menus[i]) for i in range(len(bidders))
+        },
+        "status": result.message.strip(),
+        "bundles_per_bidder": counts,
+    }
+
+
 def solve_assignment(menus, bidders):
     """
     Best feasible assignment given each bidder's menu of valued bundles

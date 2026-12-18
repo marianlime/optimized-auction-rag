@@ -15,6 +15,8 @@ The rest check properties that must hold whatever the instance:
   3. the optimum is at least as good as any single bidder's best bundle
   4. repeated runs give the same answer
   5. the denominator guard fires on allocations the oracle cannot bound
+  6. the MILP denominator reproduces branch-and-bound when limited to one
+     bundle per bidder, and dominates it when not
 
 Stdlib only, no database.
 
@@ -163,6 +165,59 @@ def main():
         for i, entry in enumerate(result["allocation"])
     ])
     print("  ok: the oracle's own allocation satisfies the guard")
+
+    # The MILP denominator. Restricted to one bundle per bidder it is solving
+    # exactly the problem branch-and-bound solves, so it must return the same
+    # optimum. That equivalence is the whole licence for using it: every
+    # published efficiency figure divides by the branch-and-bound answer, and a
+    # MILP that disagreed would silently reprice the project.
+    try:
+        from auction.oracle import solve_oracle_allocation_milp
+        import scipy  # noqa: F401
+    except ImportError:
+        print("  skip: scipy not installed, MILP denominator not checked")
+    else:
+        agreed = 0
+        for trial in range(4):
+            rng = random.Random(900 + trial)
+            pool = rng.sample(ITEM_POOL, 7)
+            small_items = make_items(pool)
+
+            bb = solve_oracle_allocation(small_items, SYNTHETIC_BIDDERS,
+                                         max_bundle_size=2)
+            ml = solve_oracle_allocation_milp(small_items, SYNTHETIC_BIDDERS,
+                                              max_bundle_size=2,
+                                              max_bundles_per_bidder=1)
+            assert bb["total_value_cents"] == ml["total_value_cents"], (
+                trial, bb["total_value_cents"], ml["total_value_cents"])
+            agreed += 1
+        print(f"  ok: MILP with one bundle per bidder matches branch-and-bound "
+              f"({agreed}/{agreed} instances)")
+
+        # Unrestricted, it can only do better, since every single-bundle
+        # allocation is still feasible for it.
+        small_items = make_items(ITEM_POOL[:8])
+        bb = solve_oracle_allocation(small_items, SYNTHETIC_BIDDERS, max_bundle_size=2)
+        gen = solve_oracle_allocation_milp(small_items, SYNTHETIC_BIDDERS,
+                                           max_bundle_size=2,
+                                           max_bundles_per_bidder=None)
+        assert gen["total_value_cents"] >= bb["total_value_cents"], (bb, gen)
+        print(f"  ok: generalised denominator dominates the single-bundle one "
+              f"({gen['total_value_cents']} >= {bb['total_value_cents']})")
+
+        # The budget row must bind, or the generalisation is meaningless: a
+        # bidder would be credited with several bundles each capped at its own
+        # budget. Dropping the row can only raise the optimum.
+        loose = solve_oracle_allocation_milp(small_items, SYNTHETIC_BIDDERS,
+                                             max_bundle_size=2,
+                                             max_bundles_per_bidder=None,
+                                             enforce_budget=False)
+        assert loose["total_value_cents"] >= gen["total_value_cents"], (gen, loose)
+        for bidder in SYNTHETIC_BIDDERS:
+            spent = sum(e["value_cents"] for e in gen["allocation"]
+                        if e["bidder_id"] == bidder["bidder_id"])
+            assert spent <= bidder["budget_cents"], (bidder["name"], spent)
+        print("  ok: no bidder is credited beyond its budget")
 
     print("all oracle tests passed")
 
