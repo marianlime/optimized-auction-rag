@@ -169,14 +169,36 @@ def solve_oracle_allocation_milp(
     Returns the same shape as solve_oracle_allocation, plus "status" and
     "bundles_per_bidder". Several entries may share a bidder_id.
     """
-    import numpy as np
-    from scipy.optimize import Bounds, LinearConstraint, milp
-    from scipy.sparse import coo_matrix
-
     menus = [
         enumerate_valued_bundles(items, bidder, max_bundle_size, synergy_scale)
         for bidder in bidders
     ]
+    return solve_assignment_milp(
+        menus, bidders,
+        max_bundles_per_bidder=max_bundles_per_bidder,
+        enforce_budget=enforce_budget,
+        time_limit=time_limit,
+    )
+
+
+def solve_assignment_milp(menus, bidders, max_bundles_per_bidder=1,
+                          enforce_budget=False, time_limit=None):
+    """
+    solve_assignment's problem, stated as a MILP rather than searched.
+
+    Same input: a menu of valued bundles per bidder. The defaults reproduce
+    solve_assignment exactly, one bundle per bidder and no budget row, so this
+    is a drop-in second opinion on any assignment, and the one that still
+    finishes where branch-and-bound does not. Past roughly eight bidders on a
+    28-item catalogue the search stops returning; this does not.
+
+    Pass max_bundles_per_bidder=None for the generalised denominator, and
+    enforce_budget=True alongside it, or a bidder is credited with several
+    bundles each separately capped at its own budget.
+    """
+    import numpy as np
+    from scipy.optimize import Bounds, LinearConstraint, milp
+    from scipy.sparse import coo_matrix
 
     # Flatten to one column per (bidder, bundle).
     columns = []

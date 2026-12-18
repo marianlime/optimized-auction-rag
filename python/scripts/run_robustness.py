@@ -16,9 +16,12 @@ and budget_cents.
   --mode bidders   "All your results use the same five bidders."
                    Also true. This samples larger populations from the same
                    archetypes so welfare and format loss can be checked against
-                   market thickness. Be aware it gets expensive quickly: exact
-                   oracle allocation past roughly ten bidders does not finish
-                   in reasonable time.
+                   market thickness.
+
+                   Branch-and-bound stops returning past roughly eight bidders,
+                   which is why the menu cap exists. --engine milp solves the
+                   same problem exactly instead, with no cap, so the sweep no
+                   longer rests on an approximation. Use --menu-cap 0 with it.
 
 Both report welfare under restricted bidding languages (M bundles per bidder)
 against the unlimited-bid optimum, so the format loss stays visible throughout.
@@ -37,7 +40,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auction.bidder_gen import generate_bidders
 from auction.bidders import SYNTHETIC_BIDDERS
 from auction.db import get_conn
-from auction.oracle import enumerate_valued_bundles, solve_assignment
+from auction.oracle import (
+    enumerate_valued_bundles,
+    solve_assignment,
+    solve_assignment_milp,
+)
 from auction.retrieval import list_items
 
 
@@ -47,6 +54,24 @@ def money(cents):
 
 def welfare_at_m(menus, bidders, m):
     return solve_assignment([menu[:m] for menu in menus], bidders)["total_value_cents"]
+
+
+def optimum_of(menus, bidders, engine):
+    """
+    The unrestricted optimum over full menus.
+
+    engine:
+      bb   -> branch-and-bound. Fast at five bidders, stops returning past
+              about eight
+      milp -> the same problem as a mixed-integer program. Slower on small
+              instances, but it finishes
+
+    Both enforce one bundle per bidder and no budget row, so they are two ways
+    of computing one number and must agree wherever both return.
+    """
+    if engine == "milp":
+        return solve_assignment_milp(menus, bidders)["total_value_cents"]
+    return solve_assignment(menus, bidders)["total_value_cents"]
 
 
 def run_synergy(items, m_values, max_bundle_size, scales):
@@ -83,12 +108,13 @@ def run_synergy(items, m_values, max_bundle_size, scales):
     print("chosen synergy magnitudes.")
 
 
-def run_bidders(items, m_values, max_bundle_size, counts, seed, menu_cap):
+def run_bidders(items, m_values, max_bundle_size, counts, seed, menu_cap,
+                engine="bb"):
     print("Market thickness (procedurally generated bidders)")
     print("=================================================")
     print("Bidders are sampled from the same archetypes as the hand-written five;")
     print("only interests, archetype and budget matter here, so no LLM is involved.")
-    print(f"Items: {len(items)}, seed: {seed}, menu cap: "
+    print(f"Items: {len(items)}, seed: {seed}, engine: {engine}, menu cap: "
           f"{menu_cap if menu_cap else 'none (exact)'}")
     if menu_cap:
         print("Each bidder's menu is truncated to its top bundles by value. Run")
@@ -108,7 +134,7 @@ def run_bidders(items, m_values, max_bundle_size, counts, seed, menu_cap):
         menus = [enumerate_valued_bundles(items, b, max_bundle_size) for b in bidders]
         if menu_cap:
             menus = [menu[:menu_cap] for menu in menus]
-        optimum = solve_assignment(menus, bidders)["total_value_cents"]
+        optimum = optimum_of(menus, bidders, engine)
         elapsed = time.perf_counter() - t0
 
         row = f"{n:>7} | {money(optimum):>12} |"
@@ -164,12 +190,18 @@ def run_capcheck(items, max_bundle_size, exact_counts, capped_counts, caps, seed
         print(f"{n:>7} | {money(exact):>12} | " + " | ".join(cells))
 
     print()
-    print("[2] convergence where the exact optimum is intractable")
+    print("[2] where branch-and-bound cannot reach the exact optimum")
+    print("Convergence used to be the only evidence available here: if the capped")
+    print("optimum stops moving as the cap grows, raising it further cannot change")
+    print("it. The MILP computes the uncapped optimum outright, so the cap can now")
+    print("be checked against the real answer rather than against itself.")
+    print()
     print(f"{'bidders':>7} | " + " | ".join(f"{('cap=' + str(c)):>14}" for c in caps)
-          + f" | {'converged':>9}")
-    print("-" * (10 + 17 * len(caps) + 12))
+          + f" | {'exact (MILP)':>18} | {'converged':>9} | {'cap exact':>9}")
+    print("-" * (10 + 17 * len(caps) + 44))
 
     all_converged = True
+    all_cap_exact = True
     for n in capped_counts:
         bidders = generate_bidders(n, seed=seed)
         menus = [enumerate_valued_bundles(items, b, max_bundle_size) for b in bidders]
@@ -183,20 +215,40 @@ def run_capcheck(items, max_bundle_size, exact_counts, capped_counts, caps, seed
         converged = len(values) >= 2 and values[-1][0] == values[-2][0]
         if not converged:
             all_converged = False
+
+        t0 = time.perf_counter()
+        try:
+            exact = solve_assignment_milp(menus, bidders)["total_value_cents"]
+            exact_s = f"{money(exact):>11} {time.perf_counter() - t0:>4.1f}s"
+            # A capped menu optimises over a subset, so it can only understate.
+            cap_exact = values[-1][0] == exact
+            if not cap_exact:
+                all_cap_exact = False
+            cap_mark = "yes" if cap_exact else "NO"
+        except ImportError:
+            exact_s = "scipy absent"
+            cap_mark = "-"
+            all_cap_exact = False
+
         cells = " | ".join(f"{money(v):>11} {t:>4.1f}s" for v, t in values)
-        print(f"{n:>7} | {cells} | {'yes' if converged else 'NO':>9}")
+        print(f"{n:>7} | {cells} | {exact_s:>18} | "
+              f"{'yes' if converged else 'NO':>9} | {cap_mark:>9}")
 
     print()
-    if all_exact and all_converged:
-        print("VERDICT: the cap reproduces the exact optimum wherever it can be")
-        print("checked, and the optimum has stopped moving at the largest caps.")
-        print("The capped oracle is safe to use as the welfare denominator.")
+    if all_exact and all_converged and all_cap_exact:
+        print("VERDICT: the cap reproduces the exact optimum at every bidder count")
+        print("checked, by branch-and-bound where that finishes and by the MILP where")
+        print("it does not. This is no longer a convergence argument: the capped")
+        print("oracle equals the uncapped optimum outright, and is safe as the")
+        print("welfare denominator.")
     else:
         print("VERDICT: NOT safe - raise the cap.")
         if not all_exact:
             print("  - a capped value disagreed with the exact optimum")
         if not all_converged:
             print("  - the optimum was still moving at the largest cap")
+        if not all_cap_exact:
+            print("  - a capped value disagreed with the exact MILP optimum")
 
 
 def main():
@@ -212,6 +264,10 @@ def main():
     parser.add_argument("--menu-cap", type=int, default=200,
                         help="truncate each bidder's menu to its top N bundles "
                              "(0 = exact; see --mode capcheck for justification)")
+    parser.add_argument("--engine", choices=["bb", "milp"], default="bb",
+                        help="optimum solver for --mode bidders. bb is faster "
+                             "below ~8 bidders; milp is the one that finishes "
+                             "above it, and allows --menu-cap 0")
     parser.add_argument("--caps", default="25,50,100,200")
     parser.add_argument("--exact-counts", default="3,5")
     parser.add_argument("--capped-counts", default="10,20")
@@ -235,7 +291,7 @@ def main():
     else:
         run_bidders(items, m_values, args.max_bundle_size,
                     [int(x) for x in args.counts.split(",")], args.seed,
-                    args.menu_cap)
+                    args.menu_cap, args.engine)
 
 
 if __name__ == "__main__":
