@@ -15,10 +15,17 @@ ingest.submit_bid, which calls into here.
 
 # Reason codes, stored in auction_bids.reject_reasons.
 #
-# Three kinds of failure:
+# Four kinds of failure:
 #   structural  - the bid is malformed (empty, duplicated, oversized)
 #   provenance  - the bid references items the agent should not know about
 #   economic    - the bid is well-formed but not affordable or not acceptable
+#   preference  - the bid breaks a hard constraint the buyer stated
+#
+# The last group is the newest and is different in kind from the others. The
+# first three are rules the auction imposes on everyone. A preference
+# violation means the bid is a perfectly legal bid that this particular buyer
+# did not ask for, which is precisely what an evaluator agent is there to
+# notice and feed back.
 EMPTY_BUNDLE = "EMPTY_BUNDLE"
 DUPLICATE_ITEM = "DUPLICATE_ITEM"
 UNKNOWN_ITEM = "UNKNOWN_ITEM"            # not in the auction's active catalogue
@@ -27,6 +34,8 @@ BUNDLE_TOO_LARGE = "BUNDLE_TOO_LARGE"
 NON_POSITIVE_PRICE = "NON_POSITIVE_PRICE"
 BUDGET_EXCEEDED = "BUDGET_EXCEEDED"
 BELOW_RESERVE = "BELOW_RESERVE"
+MISSING_REQUIRED_ITEM = "MISSING_REQUIRED_ITEM"  # buyer requires it, bundle omits it
+EXCLUDED_ITEM = "EXCLUDED_ITEM"                  # buyer forbids it, bundle contains it
 
 
 def validate_bid(
@@ -44,7 +53,11 @@ def validate_bid(
 
     item_ids:         items the bid targets
     price_cents:      offered price for the whole bundle
-    bidder:           dict with at least bidder_id and budget_cents
+    bidder:           dict with at least bidder_id and budget_cents. It may
+                      also carry the buyer's hard constraints, both optional
+                      and both lists of item_id:
+                        must_have_item_ids  - every one must be in the bundle
+                        excluded_item_ids   - none of them may be
     catalogue_items:  active items of the auction (need item_id, reserve_cents)
     shown_item_ids:   the retrieval window this bidder saw this round.
                       None  -> skip the provenance check, for the full-catalogue
@@ -59,6 +72,13 @@ def validate_bid(
     Every violation is collected, not just the first. A bid that is both
     hallucinated and over budget should report both, because the reason mix is
     what gets analysed later.
+
+    Important: a required item that falls outside shown_item_ids puts the
+    proxy in an impossible position. Including it is a hallucination, omitting
+    it breaks the constraint, and there is no bid that satisfies both. That is
+    not a defect in the gate. It is the signal an evaluator uses to ask
+    retrieval for a wider window, so the two codes are reported as they are
+    rather than one being suppressed in favour of the other.
     """
     violations = []
 
@@ -90,6 +110,32 @@ def validate_bid(
             violation(
                 HALLUCINATED_ITEM,
                 f"items not shown to bidder this round: {hallucinated}",
+            )
+
+    # The buyer's own hard constraints, as opposed to rules the auction
+    # imposes on everyone. These live here rather than inside the evaluator
+    # agent so that the agent and the plain gate cannot come to disagree about
+    # what counts as a violation. The evaluator reads this verdict; it does
+    # not form its own.
+    #
+    # Both keys are optional, so a bidder carrying neither behaves exactly as
+    # it did before they existed.
+    required = set(bidder.get("must_have_item_ids") or ())
+    if required:
+        missing = sorted(required - set(item_ids))
+        if missing:
+            violation(
+                MISSING_REQUIRED_ITEM,
+                f"bundle omits required items: {missing}",
+            )
+
+    excluded = set(bidder.get("excluded_item_ids") or ())
+    if excluded:
+        forbidden = sorted(excluded & set(item_ids))
+        if forbidden:
+            violation(
+                EXCLUDED_ITEM,
+                f"bundle contains excluded items: {forbidden}",
             )
 
     bundle_size = len(set(item_ids))

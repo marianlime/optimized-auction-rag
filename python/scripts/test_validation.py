@@ -35,6 +35,9 @@ CATALOGUE = [
 
 BIDDER = {"bidder_id": 7, "budget_cents": 100_000}
 
+# Same buyer, now with hard constraints: item 2 is required, item 4 is refused.
+CONSTRAINED = dict(BIDDER, must_have_item_ids=[2], excluded_item_ids=[4])
+
 
 def check(name, result, expected_codes):
     codes = sorted(violation_codes(result))
@@ -144,6 +147,72 @@ def main():
         "duplicates don't double-charge the reserve",
         validate_bid([3, 3], 12_000, BIDDER, CATALOGUE),
         [v.DUPLICATE_ITEM],
+    )
+
+    # --- the buyer's hard constraints ---------------------------------
+    #
+    # A bidder carrying neither key must behave exactly as before. Every case
+    # above uses BIDDER, so that is already covered; this pins it explicitly
+    # so the regression is named rather than implied.
+    check(
+        "no constraint keys leaves the verdict unchanged",
+        validate_bid([2, 3], 35_000, BIDDER, CATALOGUE, shown_item_ids=[1, 2, 3]),
+        [],
+    )
+
+    check(
+        "bundle satisfying both constraints passes",
+        validate_bid([2, 3], 35_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 2, 3, 4]),
+        [],
+    )
+
+    check(
+        "required item omitted",
+        validate_bid([1, 3], 60_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 2, 3, 4]),
+        [v.MISSING_REQUIRED_ITEM],
+    )
+
+    check(
+        "excluded item present",
+        validate_bid([2, 4], 20_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 2, 3, 4]),
+        [v.EXCLUDED_ITEM],
+    )
+
+    check(
+        "both constraints broken at once",
+        validate_bid([3, 4], 15_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 2, 3, 4]),
+        [v.MISSING_REQUIRED_ITEM, v.EXCLUDED_ITEM],
+    )
+
+    # The case the evaluator exists to resolve. Item 2 is required but was not
+    # retrieved, so no bid satisfies both the constraint and provenance:
+    # omitting it breaks the constraint, including it is a hallucination. Both
+    # branches are checked, because the pair is the signal to widen retrieval
+    # rather than an inconsistency to tidy away.
+    check(
+        "required item outside the window, omitted",
+        validate_bid([1, 3], 60_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 3]),
+        [v.MISSING_REQUIRED_ITEM],
+    )
+    check(
+        "required item outside the window, included",
+        validate_bid([1, 2], 65_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 3]),
+        [v.HALLUCINATED_ITEM],
+    )
+
+    # Constraints must not mask the economic checks, or an evaluator could
+    # satisfy every stated preference and still produce an unaffordable bid.
+    check(
+        "constraints and budget fail together",
+        validate_bid([3, 4], 500_000, CONSTRAINED, CATALOGUE,
+                     shown_item_ids=[1, 2, 3, 4]),
+        [v.MISSING_REQUIRED_ITEM, v.EXCLUDED_ITEM, v.BUDGET_EXCEEDED],
     )
 
     print("all validation tests passed")
