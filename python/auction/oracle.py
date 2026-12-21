@@ -195,6 +195,20 @@ def solve_assignment_milp(menus, bidders, max_bundles_per_bidder=1,
     Pass max_bundles_per_bidder=None for the generalised denominator, and
     enforce_budget=True alongside it, or a bidder is credited with several
     bundles each separately capped at its own budget.
+
+    time_limit caps the solve in seconds. When it bites, the result is a best
+    solution rather than a proven optimum, and the difference matters:
+
+      feasible         -> an incumbent exists at all
+      optimal          -> that incumbent was proven best
+      total_value_cents-> the incumbent's welfare
+      dual_bound_cents -> the upper bound on welfare still outstanding
+      gap              -> HiGHS's relative gap between the two
+
+    Important: report the gap rather than quoting total_value_cents as the
+    optimum when optimal is False. An efficiency figure divided by a
+    non-optimal incumbent is not an efficiency figure, and a denominator that
+    silently shrinks under a time limit makes every result look better.
     """
     import numpy as np
     from scipy.optimize import Bounds, LinearConstraint, milp
@@ -278,8 +292,37 @@ def solve_assignment_milp(menus, bidders, max_bundles_per_bidder=1,
         options=options or None,
     )
 
+    # The objective was negated to turn a maximisation into a minimisation, so
+    # HiGHS's dual bound is a lower bound on -welfare, which is an UPPER bound
+    # on welfare. Negate it back before anyone reads it as money.
+    dual_bound_cents = None
+    if getattr(result, "mip_dual_bound", None) is not None:
+        dual_bound_cents = int(round(-result.mip_dual_bound))
+
+    # status 0 is a proven optimum; 1 is the iteration or time limit.
+    optimal = result.status == 0
+    time_limit_hit = result.status == 1
+
     if result.x is None:
-        raise RuntimeError(f"MILP did not return a solution: {result.message}")
+        # No incumbent at all. Report it rather than raising, so a sweep can
+        # record the instance instead of dropping it, which is what the
+        # experiment plan requires. Callers must check "feasible".
+        return {
+            "feasible": False,
+            "optimal": False,
+            "time_limit_hit": time_limit_hit,
+            "total_value_cents": None,
+            "dual_bound_cents": dual_bound_cents,
+            "gap": None,
+            "node_count": getattr(result, "mip_node_count", None),
+            "allocation": [],
+            "menu_sizes": {
+                bidders[i]["bidder_id"]: len(menus[i]) for i in range(len(bidders))
+            },
+            "n_columns": len(columns),
+            "status": result.message.strip(),
+            "bundles_per_bidder": {},
+        }
 
     chosen = [i for i, v in enumerate(result.x) if v > 0.5]
     total = int(round(sum(values[i] for i in chosen)))
@@ -301,11 +344,21 @@ def solve_assignment_milp(menus, bidders, max_bundles_per_bidder=1,
     allocation.sort(key=lambda entry: (entry["bidder_id"], -entry["value_cents"]))
 
     return {
+        # True whenever an incumbent exists. optimal says whether it was proven
+        # best; with a time limit the two come apart, and that is exactly the
+        # case the experiment plan says to report rather than hide.
+        "feasible": True,
+        "optimal": optimal,
+        "time_limit_hit": time_limit_hit,
         "total_value_cents": total,
+        "dual_bound_cents": dual_bound_cents,
+        "gap": getattr(result, "mip_gap", None),
+        "node_count": getattr(result, "mip_node_count", None),
         "allocation": allocation,
         "menu_sizes": {
             bidders[i]["bidder_id"]: len(menus[i]) for i in range(len(bidders))
         },
+        "n_columns": len(columns),
         "status": result.message.strip(),
         "bundles_per_bidder": counts,
     }

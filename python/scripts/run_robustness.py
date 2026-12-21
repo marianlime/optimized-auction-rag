@@ -73,7 +73,19 @@ def optimum_of(menus, bidders, engine):
     of computing one number and must agree wherever both return.
     """
     if engine == "milp":
-        return solve_assignment_milp(menus, bidders)["total_value_cents"]
+        result = solve_assignment_milp(menus, bidders)
+        if not result["feasible"]:
+            raise RuntimeError(
+                f"MILP found no incumbent ({result['status']}); "
+                f"bound {result['dual_bound_cents']}. Raise the time limit "
+                "rather than reporting an efficiency against nothing."
+            )
+        if not result["optimal"]:
+            # Loud on purpose. A denominator that is merely the best found so
+            # far flatters every share computed against it.
+            print(f"    WARNING: optimum not proven, gap {result['gap']:.4f}, "
+                  f"bound £{result['dual_bound_cents'] / 100:,.2f}")
+        return result["total_value_cents"]
     return solve_assignment(menus, bidders)["total_value_cents"]
 
 
